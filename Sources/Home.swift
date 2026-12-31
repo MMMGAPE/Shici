@@ -277,7 +277,9 @@ struct Options: View {
         Text("切换到牛津高阶或有道时，会将当前查询交给对应网站。浏览本机结果无需联网查词。").foregroundStyle(.secondary).font(.caption)
       }
       Section("LLM · Chat Completions 兼容接口") {
-        TextField("完整地址", text: $endpoint, prompt: Text("https://…/v1/chat/completions"))
+        TextField("接口地址", text: $endpoint, prompt: Text("https://…/v1"))
+        Text("可填基础地址（如 https://…/v1）或完整的 /chat/completions 地址。")
+          .font(.caption).foregroundStyle(.secondary)
         TextField("模型名", text: $model)
         SecureField("API Key", text: $fields.key, prompt: Text("留空保持不变"))
         Button("保存模型密钥") {

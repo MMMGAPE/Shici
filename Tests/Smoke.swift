@@ -59,6 +59,20 @@ import SwiftUI
     precondition(
       display.contains(CGRect(origin: edge, size: PickAnchor.size))
         && edge.y + PickAnchor.size.height <= 577)
+    for (input, expected) in [
+      ("https://example.org", "https://example.org/v1/chat/completions"),
+      (" https://example.org/v1/\n", "https://example.org/v1/chat/completions"),
+      ("https://example.org/v1", "https://example.org/v1/chat/completions"),
+      ("https://example.org/api/v1?x=a%2Fb", "https://example.org/api/v1/chat/completions?x=a%2Fb"),
+      ("https://example.org/chat/completions", "https://example.org/chat/completions"),
+      ("https://example.org/custom/", "https://example.org/custom/"),
+      ("http://localhost:11434/v1", "http://localhost:11434/v1/chat/completions"),
+    ] {
+      let resolved = try ChatEndpoint.resolve(input)
+      let repeated = try ChatEndpoint.resolve(resolved.absoluteString)
+      precondition(resolved.absoluteString == expected && resolved == repeated)
+    }
+    precondition((try? ChatEndpoint.resolve("http://example.org/v1")) == nil)
     let fixture = """
       <html><body><a>Ad</a><div class="entry"><h1 class="headword">sample</h1>
       <ol><li class="sense"><span class="sensetop"><span class="def">A <b>test</b></span></span>

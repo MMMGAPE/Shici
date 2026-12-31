@@ -35,6 +35,30 @@ func secret(_ name: String, _ value: String? = nil) throws -> String {
   guard status == errSecSuccess, let data = raw as? Data else { throw Problem("钥匙串读取失败") }
   return String(decoding: data, as: UTF8.self)
 }
+enum ChatEndpoint {
+  // Only expand recognizable base URLs. Custom routes and encoded query parameters stay intact.
+  static func resolve(_ raw: String) throws -> URL {
+    let address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard var parts = URLComponents(string: address), let host = parts.host?.lowercased(),
+      !host.isEmpty, parts.user == nil, parts.password == nil,
+      parts.scheme?.lowercased() == "https"
+        || (parts.scheme?.lowercased() == "http" && ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host))
+    else { throw Problem("请填写有效的 HTTPS 接口地址，本机服务也可使用 HTTP。") }
+    parts.fragment = nil
+    var path = parts.percentEncodedPath
+    while path.hasSuffix("/") { path.removeLast() }
+    if path.isEmpty {
+      parts.percentEncodedPath = "/v1/chat/completions"
+    } else if path.hasSuffix("/v1") {
+      parts.percentEncodedPath = path + "/chat/completions"
+    } else if path.hasSuffix("/chat/completions") {
+      parts.percentEncodedPath = path
+    }
+    guard let url = parts.url else { throw Problem("模型接口地址格式错误。") }
+    return url
+  }
+}
+
 @MainActor final class Store: ObservableObject {
   @Published var input = ""
   @Published var word = ""
@@ -191,16 +215,13 @@ func secret(_ name: String, _ value: String? = nil) throws -> String {
     answer = "正在请求模型…"
     ai = Task {
       do {
-        let model = prefs.string(forKey: "model") ?? ""
-        guard let url = URL(string: prefs.string(forKey: "endpoint") ?? ""), let host = url.host,
-          url.scheme == "https"
-            || (url.scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host)),
-          !model.isEmpty
-        else { throw Problem("请在设置中填写完整的 HTTPS 接口地址和模型名。") }
+        let model = (prefs.string(forKey: "model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else { throw Problem("请在设置中填写模型名。") }
+        let url = try ChatEndpoint.resolve(prefs.string(forKey: "endpoint") ?? "")
         var r = URLRequest(url: url, timeoutInterval: 45)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let key = try secret("llm")
+        let key = try secret("llm").trimmingCharacters(in: .whitespacesAndNewlines)
         if !key.isEmpty { r.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
         r.httpBody = try JSONSerialization.data(withJSONObject: [
           "model": model,
@@ -212,7 +233,7 @@ func secret(_ name: String, _ value: String? = nil) throws -> String {
             ], ["role": "user", "content": t],
           ],
         ])
-        let json = try await requestJSON(r)
+        let json = try await requestJSON(r, chat: true)
         guard let list = json["choices"] as? [[String: Any]],
           let msg = list.first?["message"] as? [String: Any], let text = msg["content"] as? String
         else { throw Problem("响应不是 Chat Completions 格式。") }
@@ -222,9 +243,20 @@ func secret(_ name: String, _ value: String? = nil) throws -> String {
     }
   }
 }
-func requestJSON(_ r: URLRequest) async throws -> [String: Any] {
+func requestJSON(_ r: URLRequest, chat: Bool = false) async throws -> [String: Any] {
   let (data, response) = try await URLSession(configuration: .ephemeral).data(for: r)
   let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+  if chat && code == 404 {
+    let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    let error = body?["error"] as? [String: Any]
+    if error?["code"] as? String == "model_not_found" {
+      throw Problem("HTTP 404：模型不存在或当前密钥无权使用该模型，请检查模型名和权限。")
+    }
+    throw Problem("HTTP 404：未找到接口或模型，请检查 Chat Completions 地址和模型名。")
+  }
+  if chat && (code == 401 || code == 403) {
+    throw Problem("HTTP \(code)：模型服务拒绝访问，请检查已保存的 API Key 和模型权限。")
+  }
   guard (200..<300).contains(code) else { throw Problem("服务返回 HTTP \(code)，请检查接口、地区和密钥。") }
   guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
     throw Problem("服务响应格式错误")
