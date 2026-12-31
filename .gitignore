@@ -1,0 +1,10 @@
+.build/
+*.app/
+.DS_Store
+
+/work/
+/牛津测速.csv
+.env
+.env.*
+*.p12
+*.key
