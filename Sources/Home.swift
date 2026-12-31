@@ -3,6 +3,7 @@ import Translation
 
 let jade = Color(nsColor: .systemGreen)
 
+@available(macOS 26.0, *)
 private struct WindowMaterial: NSViewRepresentable {
   func makeNSView(context: Context) -> NSGlassEffectView {
     let view = NSGlassEffectView()
@@ -64,15 +65,17 @@ struct Home: View {
       .background {
         if opaque {
           Color(nsColor: .windowBackgroundColor)
-        } else {
+        } else if #available(macOS 26.0, *) {
           WindowMaterial().overlay {
             if scheme == .light { RoundedRectangle(cornerRadius: 16).fill(.white.opacity(0.48)) }
           }.allowsHitTesting(false)
+        } else {
+          Rectangle().fill(.regularMaterial)
         }
       }
       .onChange(of: s.focus) { _, _ in focused = true }.onAppear { focused = true }
       .onChange(of: s.settings) { _, open in focused = !open }
-      .translationTask(s.config) { session in await s.download(session) }
+      .translationHost(s)
   }
   @ViewBuilder var content: some View {
     if s.word.isEmpty {
@@ -107,7 +110,7 @@ struct Home: View {
             if s.needsPack {
               Button(s.downloading ? "正在准备…" : "下载中英语言包") {
                 s.downloading = true
-                s.config = .init(source: s.from, target: s.to)
+                s.translationID = s.version
               }.disabled(s.downloading)
             }
           } else {
@@ -176,8 +179,7 @@ struct Home: View {
       ) { s.pinned.toggle() }
       tool("gearshape", "设置（⌘,）") { s.settings = true }.keyboardShortcut(",", modifiers: .command)
         .disabled(s.busy)
-    }.padding(.leading, 17).padding(.trailing, 12).frame(height: 46).glassEffect(
-      .regular, in: Capsule())
+    }.padding(.leading, 17).padding(.trailing, 12).frame(height: 46).commandMaterial()
   }
   func submit() {
     s.lookup(s.input)
@@ -326,4 +328,26 @@ final class Fields: ObservableObject {
   @Published var key = ""
   @Published var speech = ""
   @Published var status = ""
+}
+
+extension View {
+  @ViewBuilder func commandMaterial() -> some View {
+    if #available(macOS 26, *) {
+      self.glassEffect(.regular, in: Capsule())
+    } else {
+      self.background(.thickMaterial, in: Capsule()).overlay(Capsule().stroke(.quaternary))
+    }
+  }
+  @MainActor func translationHost(_ store: Store) -> some View {
+    background {
+      if #available(macOS 15, *), let id = store.translationID {
+        Color.clear.frame(width: 1, height: 1).translationTask(
+          .init(source: store.from, target: store.to)
+        ) { session in
+          guard id == store.version else { return }
+          await store.download(session)
+        }.id(id)
+      }
+    }
+  }
 }

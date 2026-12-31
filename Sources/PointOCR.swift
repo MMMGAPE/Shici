@@ -9,8 +9,27 @@ enum PointOCR {
     guard !IsSecureEventInputEnabled(), CGPreflightScreenCaptureAccess() else { return nil }
     let area = CGRect(x: point.x - 190, y: point.y - 40, width: 380, height: 80).integral
       .intersection(screen)
-    guard area.contains(point), let image = try? await SCScreenshotManager.captureImage(in: area)
-    else { return nil }
+    guard area.contains(point) else { return nil }
+    let image: CGImage
+    do {
+      if #available(macOS 15.2, *) {
+        image = try await SCScreenshotManager.captureImage(in: area)
+      } else {
+        let content = try await SCShareableContent.excludingDesktopWindows(
+          true, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.frame.contains(point) }) else {
+          return nil
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let config = SCStreamConfiguration()
+        config.sourceRect = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+        config.width = Int(area.width * 2)
+        config.height = Int(area.height * 2)
+        config.showsCursor = false
+        image = try await SCScreenshotManager.captureImage(
+          contentFilter: filter, configuration: config)
+      }
+    } catch { return nil }
     let local = CGPoint(x: point.x - area.minX, y: point.y - area.minY)
     if let result = recognize(image, at: local, size: area.size) { return result }
     // Retry tiny/low-resolution text using the same pixels, not a second capture.

@@ -42,7 +42,8 @@ enum ChatEndpoint {
     guard var parts = URLComponents(string: address), let host = parts.host?.lowercased(),
       !host.isEmpty, parts.user == nil, parts.password == nil,
       parts.scheme?.lowercased() == "https"
-        || (parts.scheme?.lowercased() == "http" && ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host))
+        || (parts.scheme?.lowercased() == "http"
+          && ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host))
     else { throw Problem("请填写有效的 HTTPS 接口地址，本机服务也可使用 HTTP。") }
     parts.fragment = nil
     var path = parts.percentEncodedPath
@@ -78,7 +79,7 @@ enum ChatEndpoint {
   @Published var recording = false
   @Published var busy = false
   @Published var hasClip = false
-  @Published var config: TranslationSession.Configuration?
+  @Published var translationID: UUID?
   let synth = AVSpeechSynthesizer()
   var recognition: SFSpeechRecognitionTask?, recorder: AVAudioRecorder?, player: AVAudioPlayer?,
     timer: Timer?, clip: URL?
@@ -129,7 +130,7 @@ enum ChatEndpoint {
     answer = ""
     translation = ""
     needsPack = false
-    config = nil
+    translationID = nil
     downloading = false
     if !warning.contains("占用") { warning = "" }
     if t.count <= 80,
@@ -154,6 +155,10 @@ enum ChatEndpoint {
     ).replacingOccurrences(of: " ([A-Z]\\. )", with: "\n$1", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
     if !definition.isEmpty && !t.contains(" ") && !chinese { return }
+    guard #available(macOS 15, *) else {
+      translation = "Apple 整句翻译需要 macOS 15 或更高版本，可切换至 LLM 翻译。"
+      return
+    }
     translation = "正在翻译…"
     let a = from
     let b = to
@@ -161,6 +166,10 @@ enum ChatEndpoint {
       let status = await LanguageAvailability().status(from: a, to: b)
       guard id == version else { return }
       if status == .installed {
+        guard #available(macOS 26, *) else {
+          translationID = id
+          return
+        }
         do {
           let result = try await TranslationSession(installedSource: a, target: b).translate(t)
           if id == version { translation = result.targetText }
@@ -171,12 +180,13 @@ enum ChatEndpoint {
       }
     }
   }
+  @available(macOS 15, *)
   func download(_ session: TranslationSession) async {
     let id = version
     defer {
       if version == id {
         downloading = false
-        config = nil
+        translationID = nil
       }
     }
     do {
@@ -215,7 +225,8 @@ enum ChatEndpoint {
     answer = "正在请求模型…"
     ai = Task {
       do {
-        let model = (prefs.string(forKey: "model") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (prefs.string(forKey: "model") ?? "").trimmingCharacters(
+          in: .whitespacesAndNewlines)
         guard !model.isEmpty else { throw Problem("请在设置中填写模型名。") }
         let url = try ChatEndpoint.resolve(prefs.string(forKey: "endpoint") ?? "")
         var r = URLRequest(url: url, timeoutInterval: 45)

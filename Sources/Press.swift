@@ -253,7 +253,8 @@ struct PressReader: View {
         }
       }
     }.padding(above ? .bottom : .top, 10).background(
-      .regularMaterial, in: CalloutShape(above: above, tip: tip))
+      .regularMaterial, in: CalloutShape(above: above, tip: tip)
+    ).translationHost(s)
   }
   @ViewBuilder func section(_ i: Int) -> some View {
     switch i {

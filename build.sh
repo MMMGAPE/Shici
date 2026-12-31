@@ -19,7 +19,13 @@ if [[ ! -e "$app/Contents/Resources/AppIcon.icns" || Icon.swift -nt "$app/Conten
   swift Icon.swift
   iconutil -c icns .build/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
 fi
-swiftc -swift-version 5 -target arm64-apple-macos26.0 -parse-as-library Sources/*.swift -o .build/Shici
+minimum=$(plutil -extract LSMinimumSystemVersion raw Info.plist)
+for arch in arm64 x86_64; do
+  swiftc -swift-version 5 -target "$arch-apple-macos$minimum" -parse-as-library Sources/*.swift -o ".build/Shici-$arch"
+done
+xcrun lipo -create .build/Shici-arm64 .build/Shici-x86_64 -output .build/Shici
+archs=$(xcrun lipo -archs .build/Shici)
+[[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] || exit 1
 mv .build/Shici "$app/Contents/MacOS/"
 codesign --force --timestamp=none --sign "$identity" "$app"
 codesign --verify --strict --all-architectures "$app"
