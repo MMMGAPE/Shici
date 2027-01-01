@@ -7,6 +7,24 @@ import SwiftUI
     precondition(SelectionReader.gesture(start: .zero, end: CGPoint(x: 25, y: 1), clicks: 1))
     precondition(SelectionReader.gesture(start: .zero, end: .zero, clicks: 2))
     precondition(!SelectionReader.gesture(start: .zero, end: .zero, clicks: 1))
+    let point = CGPoint(x: 40, y: 50)
+    let rect = CGRect(x: 20, y: 40, width: 50, height: 20)
+    for result: SelectionReader.Result in [
+      .unavailable, .blocked, .text("   ", nil),
+      .text("old", CGRect(x: 0, y: 0, width: 10, height: 10)), .rangeOnly(.zero),
+    ] {
+      precondition(!result.showIcon(at: point, allowCopy: true))
+    }
+    precondition(SelectionReader.Result.text("APP", rect).showIcon(at: point, allowCopy: false))
+    precondition(!SelectionReader.Result.rangeOnly(rect).showIcon(at: point, allowCopy: false))
+    precondition(SelectionReader.Result.rangeOnly(rect).showIcon(at: point, allowCopy: true))
+    let releaseData = Data(
+      #"{"tag_name":"v1.0.10","draft":false,"prerelease":false,"assets":[{"name":"Shici-1.0.10-universal.dmg","size":512,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","browser_download_url":"https://github.com/MMMGAPE/Shici/releases/download/v1.0.10/Shici-1.0.10-universal.dmg"}]}"#
+        .utf8)
+    let newer = try MacRelease.parse(releaseData, current: "1.0.9")
+    let same = try MacRelease.parse(releaseData, current: "1.0.10")
+    let older = try MacRelease.parse(releaseData, current: "1.1.0")
+    precondition(newer?.version == "1.0.10" && same == nil && older == nil)
     // Isolated pasteboard: do not touch the user's clipboard during tests.
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }

@@ -16,10 +16,12 @@ final class TranslateButton: NSButton {
   override func draw(_ dirtyRect: NSRect) {
     let width: CGFloat = isHighlighted ? 36 : 40
     let height = width * 276 / 432
-    let target = NSRect(x: (bounds.width - width) / 2, y: 1,
-                        width: width, height: height)
-    Self.artwork?.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1,
-                       respectFlipped: false, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+    let target = NSRect(
+      x: (bounds.width - width) / 2, y: 1,
+      width: width, height: height)
+    Self.artwork?.draw(
+      in: target, from: .zero, operation: .sourceOver, fraction: 1,
+      respectFlipped: false, hints: [.interpolation: NSImageInterpolation.high.rawValue])
   }
 }
 
@@ -42,7 +44,23 @@ enum SelectionReader {
     guard let start else { return false }
     return hypot(start.x - end.x, start.y - end.y) >= 3
   }
-  enum Result { case text(String, CGRect?), unavailable, blocked }
+  enum Result {
+    case text(String, CGRect?), rangeOnly(CGRect), unavailable, blocked
+    func showIcon(at point: CGPoint, allowCopy: Bool) -> Bool {
+      let rect: CGRect?
+      switch self {
+      case .blocked, .unavailable: return false
+      case .text(let text, let box):
+        guard Store.valid(text) != nil else { return false }
+        rect = box
+      case .rangeOnly(let box):
+        guard allowCopy else { return false }
+        rect = box
+      }
+      guard let rect else { return true }
+      return !rect.isEmpty && rect.insetBy(dx: -5, dy: -4).contains(point)
+    }
+  }
   static func read(pid: pid_t, point: CGPoint) -> Result {
     guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return .blocked }
     let app = AXUIElementCreateApplication(pid)
@@ -61,7 +79,12 @@ enum SelectionReader {
     var hit: AXUIElement?
     AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
     var visited = [AXUIElement]()
-    for root in [element(app, kAXFocusedUIElementAttribute), hit] {
+    guard let hit else { return .unavailable }
+    let excluded: Set<String> = [
+      "AXMenuBar", "AXMenuBarItem", "AXMenuItem", "AXMenu", "AXButton", "AXToolBar", "AXDockItem",
+      "AXDesktop",
+    ]
+    for root in [hit, element(app, kAXFocusedUIElementAttribute)] {
       var current = root
       for _ in 0..<5 {
         guard let node = current, !visited.contains(where: { CFEqual($0, node) }) else { break }
@@ -69,39 +92,60 @@ enum SelectionReader {
         guard get(node, kAXSubroleAttribute) as? String != "AXSecureTextField" else {
           return .blocked
         }
-        var text = (get(node, kAXSelectedTextAttribute) as? String).flatMap(Store.valid)
+        let role = get(node, kAXRoleAttribute) as? String ?? ""
+        if excluded.contains(role) { return .blocked }
+        let rawText = get(node, kAXSelectedTextAttribute) as? String
+        var text = rawText.flatMap(Store.valid)
         func bounds(_ key: String, _ param: CFTypeRef) -> CGRect? {
           var raw: CFTypeRef?
           AXUIElementCopyParameterizedAttributeValue(node, key as CFString, param, &raw)
           var box = CGRect.zero
           guard let raw, CFGetTypeID(raw) == AXValueGetTypeID(),
-            AXValueGetValue(raw as! AXValue, .cgRect, &box), !box.isEmpty, box.maxX.isFinite,
-            box.maxY.isFinite, box.insetBy(dx: -35, dy: -24).contains(point)
+            AXValueGetValue(raw as! AXValue, .cgRect, &box), box.maxX.isFinite, box.maxY.isFinite
           else { return nil }
           return box
         }
+        var box: CGRect?
+        var length: Int?
+        var contentKnown = rawText != nil
         if let value = get(node, kAXSelectedTextRangeAttribute),
           CFGetTypeID(value) == AXValueGetTypeID()
         {
           let rangeValue = value as! AXValue
           var range = CFRange()
-          if AXValueGetValue(rangeValue, .cfRange, &range), range.length > 0, range.length <= 8000 {
-            if text == nil {
-              var raw: CFTypeRef?
-              AXUIElementCopyParameterizedAttributeValue(
-                node, kAXStringForRangeParameterizedAttribute as CFString, rangeValue, &raw)
-              text = (raw as? String).flatMap(Store.valid)
-            }
-            if let text, let box = bounds(kAXBoundsForRangeParameterizedAttribute, rangeValue) {
-              return .text(text, box)
+          if AXValueGetValue(rangeValue, .cfRange, &range) {
+            length = range.length
+            if range.location >= 0, range.length > 0, range.length <= 8000 {
+              box = bounds(kAXBoundsForRangeParameterizedAttribute, rangeValue)
+              if !contentKnown {
+                var raw: CFTypeRef?
+                AXUIElementCopyParameterizedAttributeValue(
+                  node, kAXStringForRangeParameterizedAttribute as CFString, rangeValue, &raw)
+                if let string = raw as? String {
+                  contentKnown = true
+                  text = Store.valid(string)
+                }
+              }
             }
           }
         }
-        if let text {
-          let box = get(node, "AXSelectedTextMarkerRange").flatMap {
-            bounds("AXBoundsForTextMarkerRange", $0)
+        if let marker = get(node, "AXSelectedTextMarkerRange") {
+          box = box ?? bounds("AXBoundsForTextMarkerRange", marker)
+          if !contentKnown {
+            var raw: CFTypeRef?
+            AXUIElementCopyParameterizedAttributeValue(
+              node, "AXStringForTextMarkerRange" as CFString, marker, &raw)
+            if let string = raw as? String {
+              contentKnown = true
+              text = Store.valid(string)
+            }
           }
-          return .text(text, box)
+        }
+        // A previously focused control may still have a selection somewhere else.
+        // Without geometry only accept text from the element directly under the pointer.
+        if length != 0, let text, box != nil || CFEqual(node, hit) { return .text(text, box) }
+        if !contentKnown, let length, (1...4000).contains(length), let box {
+          return .rangeOnly(box)
         }
         current = element(node, kAXParentAttribute)
       }

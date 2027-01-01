@@ -20,6 +20,7 @@ private struct WindowMaterial: NSViewRepresentable {
 
 struct Home: View {
   @ObservedObject var s: Store
+  @ObservedObject var updates = Updates.shared
   @FocusState var focused: Bool
   @AppStorage("azure") var azure = false
   @AppStorage("selection") var selection = false
@@ -39,6 +40,10 @@ struct Home: View {
           }.labelsHidden().pickerStyle(.segmented).frame(width: 300).disabled(s.word.isEmpty)
           HStack(spacing: 4) {
             Spacer()
+            if updates.available != nil {
+              tool("arrow.down.circle.fill", "有新版本，查看更新", color: .accentColor) { s.settings = true }
+                .disabled(s.busy)
+            }
             if (selection || longPress) && !s.selectionTrusted {
               tool("exclamationmark.triangle.fill", "划词需要辅助功能授权", color: .orange) {
                 s.settings = true
@@ -226,6 +231,7 @@ struct Options: View {
   @StateObject var fields = Fields()
   var body: some View {
     Form {
+      UpdateSection()
       Section("取词") {
         Toggle("⇧⌘D读取最近 15 秒复制的文字", isOn: $clipboard)
         Toggle("划词后显示拾词手势图标", isOn: $selection).onChange(of: selection) { _, on in

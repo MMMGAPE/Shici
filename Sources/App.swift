@@ -131,6 +131,10 @@ class Panel: NSPanel {
         if self.state.selectionTrusted != allowed { self.state.selectionTrusted = allowed }
       }
     }
+    Updates.shared.periodic()
+    Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in
+      Task { @MainActor in Updates.shared.periodic() }
+    }
     show()
   }
   func applicationWillTerminate(_ notification: Notification) { state.resetAudio() }
@@ -161,6 +165,8 @@ class Panel: NSPanel {
     }
   }
   func show() {
+    generation += 1
+    selected = ""
     dismissPopup()
     bubble.orderOut(nil)
     NSApp.activate(ignoringOtherApps: true)
@@ -182,6 +188,11 @@ class Panel: NSPanel {
       pos = NSEvent.mouseLocation
     }
     if event.type == .scrollWheel {
+      if !didHold {
+        generation += 1
+        selected = ""
+        bubble.orderOut(nil)
+      }
       if popup.isVisible && popup.frame.contains(pos) { return }
       if popup.isVisible || holdTask != nil || pendingLookup { dismissPopup() }
       return
@@ -218,11 +229,11 @@ class Panel: NSPanel {
       didHold = false
       return
     }
-    guard prefs.bool(forKey: "selection"), !state.busy,
+    guard prefs.bool(forKey: "selection"), !state.busy, AXIsProcessTrusted(),
       SelectionReader.gesture(start: start, end: pos, clicks: doubleClick ? 2 : event.clickCount),
       let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
       pid != ProcessInfo.processInfo.processIdentifier,
-      let screen = NSScreen.screens.first(where: { $0.frame.contains(pos) })
+      let screen = NSScreen.screens.first(where: { $0.visibleFrame.contains(pos) })
     else { return }
     sourcePID = pid
     sourcePoint = CGPoint(x: pos.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - pos.y)
@@ -230,14 +241,10 @@ class Panel: NSPanel {
     let fallback = PickAnchor.origin(
       selection: nil, start: start, end: pos, screen: screen.visibleFrame)
     bubble.setFrameOrigin(fallback)
-    // Give the source app one frame to commit its selection. Don't wait on a slow AX client.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+    // A gesture schedules a read, never a blind display of the pickup icon.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) { [weak self] in
       guard let self, self.generation == stamp else { return }
       self.resolve(stamp: stamp, clicked: false)
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
-      guard let self, self.generation == stamp, !self.bubble.isVisible else { return }
-      self.bubble.orderFrontRegardless()
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
       guard let self, self.generation == stamp else { return }
@@ -246,33 +253,47 @@ class Panel: NSPanel {
       self.selected = ""
     }
   }
-  func resolve(stamp: Int, clicked: Bool) {
+  func resolve(stamp: Int, clicked: Bool, retry: Bool = true) {
     let pid = sourcePID
     let point = sourcePoint
     selectionQueue.async { [weak self] in
       let result = SelectionReader.read(pid: pid, point: point)
       Task { @MainActor [weak self] in
         guard let self, self.generation == stamp, prefs.bool(forKey: "selection") else { return }
-        if case .text(let text, let box) = result {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, !self.state.busy
+        else { return }
+        let allowCopy = prefs.object(forKey: "copyFallback") as? Bool ?? true
+        if !result.showIcon(at: point, allowCopy: allowCopy) {
+          if !clicked, retry, case .unavailable = result {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
+              guard let self, self.generation == stamp else { return }
+              self.resolve(stamp: stamp, clicked: false, retry: false)
+            }
+          }
+          return
+        }
+        let box: CGRect?
+        switch result {
+        case .text(let text, let rect):
           self.selected = text
-          if !clicked, let box, let top = NSScreen.screens.first?.frame.maxY {
+          box = rect
+        case .rangeOnly(let rect): box = rect
+        default: return
+        }
+        if !clicked {
+          if let box, let top = NSScreen.screens.first?.frame.maxY {
             let end = CGPoint(x: point.x, y: top - point.y)
             let rect = CGRect(x: box.minX, y: top - box.maxY, width: box.width, height: box.height)
-            if let screen = NSScreen.screens.first(where: { $0.frame.contains(end) }),
-              !self.bubble.isVisible || !self.bubble.frame.contains(NSEvent.mouseLocation)
-            {
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(end) }) {
               self.bubble.setFrameOrigin(
                 PickAnchor.origin(
                   selection: rect, start: nil, end: end, screen: screen.visibleFrame))
             }
           }
+          self.bubble.orderFrontRegardless()
+          return
         }
-        if !clicked { self.bubble.orderFrontRegardless() }
-        if case .blocked = result { self.selected = "" }
-        guard clicked else { return }
-        if self.selected.isEmpty, case .unavailable = result,
-          prefs.object(forKey: "copyFallback") as? Bool ?? true
-        {
+        if case .rangeOnly = result, allowCopy {
           let copied = await SelectionCopy.capture(pid: pid, store: self.state) {
             self.generation == stamp
           }
