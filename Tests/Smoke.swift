@@ -18,6 +18,27 @@ import SwiftUI
     precondition(SelectionReader.Result.text("APP", rect).showIcon(at: point, allowCopy: false))
     precondition(!SelectionReader.Result.rangeOnly(rect).showIcon(at: point, allowCopy: false))
     precondition(SelectionReader.Result.rangeOnly(rect).showIcon(at: point, allowCopy: true))
+    // A release beyond the word is still a selection if the drag began inside it.
+    let dragEnd = CGPoint(x: 98, y: 52)
+    let wordSelection = SelectionReader.Result.text("APP", rect)
+    precondition(wordSelection.showIcon(at: dragEnd, allowCopy: false, dragStart: point))
+    precondition(!wordSelection.showIcon(at: dragEnd, allowCopy: false))
+    precondition(
+      wordSelection.showIcon(at: CGPoint(x: 2, y: 48), allowCopy: false, dragStart: point))
+    precondition(
+      !wordSelection.showIcon(
+        at: CGPoint(x: 300, y: 200), allowCopy: true, dragStart: CGPoint(x: 203, y: 201)))
+    precondition(
+      SelectionReader.Result.rangeOnly(nil).showIcon(at: dragEnd, allowCopy: true, dragStart: point)
+    )
+    precondition(!SelectionReader.Result.rangeOnly(nil).showIcon(at: dragEnd, allowCopy: true))
+    precondition(
+      !SelectionReader.Result.rangeOnly(nil).showIcon(
+        at: dragEnd, allowCopy: false, dragStart: point))
+    precondition(
+      !SelectionReader.Result.unavailable.showIcon(at: dragEnd, allowCopy: true, dragStart: point))
+    precondition(
+      !SelectionReader.Result.blocked.showIcon(at: dragEnd, allowCopy: true, dragStart: point))
     let releaseData = Data(
       #"{"tag_name":"v1.0.10","draft":false,"prerelease":false,"assets":[{"name":"Shici-1.0.10-universal.dmg","size":512,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","browser_download_url":"https://github.com/MMMGAPE/Shici/releases/download/v1.0.10/Shici-1.0.10-universal.dmg"}]}"#
         .utf8)
@@ -119,11 +140,35 @@ import SwiftUI
     let yd = try YoudaoEntry(html: concise, word: "test")
     precondition(yd.meanings.map(\.translation) == ["测试"] && yd.tags == ["高中"])
     precondition(yd.phones.first?.ipa == "/test/" && yd.summary != nil)
+    let choices = DictionaryPreferences.shared
+    let oldOrder = choices.order
+    let oldBook = choices.bookID
+    defer {
+      for id in oldOrder.reversed() { choices.move(id, to: 0) }
+      choices.use(oldBook)
+    }
+    precondition(DictionaryOrder.normalized([1, 1, 99, 3]) == [1, 3, 0, 2])
     let s = Store()
     precondition(s.input.isEmpty && s.word.isEmpty && s.definition.isEmpty)
     precondition(
       Store.valid("  hello \n") == "hello" && Store.valid("123") == nil
         && Store.valid(String(repeating: "a", count: 4001)) == nil)
+    for id in [1, 2, 3, 0] {
+      choices.move(id, to: 0)
+      s.lookup("average")
+      precondition(s.tab == id && OpenSources().expanded == [id])
+      precondition(DictionaryPreferences(defaults: .standard).order == choices.order)
+    }
+    for id in [LocalBook.bilingual, LocalBook.american]
+    where choices.books.contains(where: { $0.id == id }) {
+      choices.use(id)
+      s.refreshLocal()
+      print("Local book:", id, s.definition.prefix(55))
+      precondition(
+        !s.definition.isEmpty && s.definition.contains("平均") == (id == LocalBook.bilingual))
+    }
+    for id in [3, 2, 1, 0] { choices.move(id, to: 0) }
+    choices.use("")
     s.lookup("This is a test sentence.")
     s.lookup("serendipity")
     try await Task.sleep(for: .milliseconds(250))
@@ -144,6 +189,32 @@ import SwiftUI
       try bitmap.representation(using: .png, properties: [:])!.write(
         to: URL(fileURLWithPath: ".build/\(page).png"))
     }
+    func findDrag(_ root: NSView) -> DictionaryDragSurface? {
+      if let drag = root as? DictionaryDragSurface { return drag }
+      for child in root.subviews { if let hit = findDrag(child) { return hit } }
+      return nil
+    }
+    guard let drag = findDrag(view) else { fatalError("Missing drag layer") }
+    func moveRow(_ from: Int, _ to: Int) {
+      func mouse(_ type: NSEvent.EventType, _ index: Int) -> NSEvent {
+        let point = drag.convert(
+          CGPoint(x: 60, y: (CGFloat(index) + 0.5) * DictionaryDragSurface.rowHeight), to: nil)
+        return NSEvent.mouseEvent(
+          with: type, location: point, modifierFlags: [], timestamp: 0,
+          windowNumber: w.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+      }
+      drag.mouseDown(with: mouse(.leftMouseDown, from))
+      drag.mouseDragged(with: mouse(.leftMouseDragged, to))
+      drag.mouseUp(with: mouse(.leftMouseUp, to))
+    }
+    moveRow(1, 0)
+    precondition(
+      choices.order == [1, 0, 2, 3] && DictionaryPreferences(defaults: .standard).first == 1)
+    moveRow(0, 3)
+    precondition(choices.order == [0, 2, 3, 1])
+    moveRow(3, 1)
+    precondition(choices.order == [0, 1, 2, 3])
+    print("Drag reorder OK")
     s.lookup("run")
     precondition(!s.definition.hasPrefix("瞤"))
     s.lookup("请翻译这句话。")

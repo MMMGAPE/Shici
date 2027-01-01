@@ -70,7 +70,8 @@ enum ChatEndpoint {
   @Published var warning = ""
   @Published var feedback = ""
   @Published var ipa = ""
-  @Published var tab = 0
+  @Published var tab = DictionaryPreferences.shared.first
+  @Published var localNote = ""
   @Published var focus = 0
   @Published var settings = false
   @Published var pinned = false
@@ -112,6 +113,14 @@ enum ChatEndpoint {
   var from: Locale.Language { .init(identifier: chinese ? "zh-Hans" : "en") }
   var to: Locale.Language { .init(identifier: chinese ? "en" : "zh-Hans") }
   var accent: String { prefs.string(forKey: "accent") ?? "en-US" }
+  func refreshLocal() {
+    guard !word.isEmpty, !busy, !downloading else { return }
+    job?.cancel()
+    let request = UUID()
+    localRequest = request
+    resolveLocal(word, request: request)
+  }
+  private var localRequest = UUID()
   func lookup(_ raw: String) {
     guard let t = Self.valid(raw) else {
       warning = "请输入 1–4000 个字符，需包含文字。"
@@ -121,25 +130,34 @@ enum ChatEndpoint {
     job?.cancel()
     ai?.cancel()
     version = UUID()
-    let id = version
     input = t
     word = t
-    tab = 0
+    tab = DictionaryPreferences.shared.first
+    answer = ""
+    localRequest = UUID()
+    resolveLocal(t, request: localRequest)
+  }
+  private func resolveLocal(_ t: String, request: UUID) {
+    let book = DictionaryPreferences.shared.book
+    localNote = ""
     definition = ""
     ipa = ""
-    answer = ""
     translation = ""
     needsPack = false
     translationID = nil
     downloading = false
     if !warning.contains("占用") { warning = "" }
     if t.count <= 80,
-      let rawDefinition = DCSCopyTextDefinition(nil, t as CFString, CFRangeMake(0, t.utf16.count))?
+      let rawDefinition = DCSCopyTextDefinition(
+        book?.dictionary, t as CFString, CFRangeMake(0, t.utf16.count))?
         .takeRetainedValue()
     {
       let d = rawDefinition as String
       let parts = d.components(separatedBy: " | ")
-      if parts.count >= 3 && parts[0].lowercased() == t.lowercased() {
+      if parts.count >= 3
+        && (parts[0].lowercased() == t.lowercased()
+          || parts[0].lowercased().hasPrefix(t.lowercased() + " "))
+      {
         ipa = parts[1]
         definition = parts.dropFirst(2).joined(separator: " | ")
       } else {
@@ -154,7 +172,11 @@ enum ChatEndpoint {
       of: " *([①-⑳▸])", with: "\n$1 ", options: .regularExpression
     ).replacingOccurrences(of: " ([A-Z]\\. )", with: "\n$1", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    if !definition.isEmpty && !t.contains(" ") && !chinese { return }
+    if !definition.isEmpty && (book != nil || (!t.contains(" ") && !chinese)) { return }
+    if let book, t.count <= 80 && !t.contains(" ") && !chinese {
+      localNote = "「\(book.label)」未收录此词，可切换其他本机词典。"
+      return
+    }
     guard #available(macOS 15, *) else {
       translation = "Apple 整句翻译需要 macOS 15 或更高版本，可切换至 LLM 翻译。"
       return
@@ -164,16 +186,16 @@ enum ChatEndpoint {
     let b = to
     job = Task {
       let status = await LanguageAvailability().status(from: a, to: b)
-      guard id == version else { return }
+      guard request == localRequest else { return }
       if status == .installed {
         guard #available(macOS 26, *) else {
-          translationID = id
+          translationID = version
           return
         }
         do {
           let result = try await TranslationSession(installedSource: a, target: b).translate(t)
-          if id == version { translation = result.targetText }
-        } catch { if id == version { translation = error.localizedDescription } }
+          if request == localRequest { translation = result.targetText }
+        } catch { if request == localRequest { translation = error.localizedDescription } }
       } else {
         translation = status == .supported ? "首次使用整句翻译，请下载中英语言包。" : "此语言暂不支持，可切换至 LLM。"
         needsPack = status == .supported

@@ -188,8 +188,8 @@ private struct CalloutShape: Shape {
     return path
   }
 }
-final class OpenSources: ObservableObject {
-  @Published var expanded: Set<Int> = [0]
+@MainActor final class OpenSources: ObservableObject {
+  @Published var expanded: Set<Int> = [DictionaryPreferences.shared.first]
   @Published var full = false
 }
 struct PressReader: View {
@@ -200,6 +200,7 @@ struct PressReader: View {
   let open: () -> Void
   let close: () -> Void
   @StateObject private var sections = OpenSources()
+  @ObservedObject var choices = DictionaryPreferences.shared
   let names = ["本机词典", "牛津高阶", "有道词典", "LLM 翻译"]
   let icons = ["book.closed", "character.book.closed", "text.book.closed", "sparkles"]
   var body: some View {
@@ -230,7 +231,7 @@ struct PressReader: View {
       } else {
         ScrollView {
           VStack(spacing: 0) {
-            ForEach(0..<4, id: \.self) { i in
+            ForEach(choices.order, id: \.self) { i in
               let expanded = sections.expanded.contains(i)
               Button {
                 if expanded { sections.expanded.remove(i) } else { sections.expanded.insert(i) }
@@ -247,7 +248,7 @@ struct PressReader: View {
               if expanded {
                 section(i).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 12)
               }
-              if i < 3 { Divider().padding(.horizontal, 16) }
+              if i != choices.order.last { Divider().padding(.horizontal, 16) }
             }
           }
         }
@@ -260,8 +261,10 @@ struct PressReader: View {
     switch i {
     case 0:
       VStack(alignment: .leading, spacing: 7) {
+        if let book = choices.book { Text(book.label).font(.caption).foregroundStyle(.secondary) }
         if !s.ipa.isEmpty { Text(s.ipa).foregroundStyle(.secondary).font(.callout) }
-        let text = [s.definition, s.translation].filter { !$0.isEmpty }.joined(separator: "\n")
+        let text = [s.localNote, s.definition, s.translation].filter { !$0.isEmpty }.joined(
+          separator: "\n")
         let long = text.count > 100 || text.components(separatedBy: "\n").count > 5
         Text(text).font(.system(size: 15)).lineSpacing(4).lineLimit(
           long && !sections.full ? 5 : nil

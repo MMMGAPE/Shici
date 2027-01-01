@@ -44,9 +44,17 @@ enum SelectionReader {
     guard let start else { return false }
     return hypot(start.x - end.x, start.y - end.y) >= 3
   }
+  // A drag may end in the margin after a word, or on a different line.
+  static func matches(_ box: CGRect, end: CGPoint, dragStart: CGPoint?) -> Bool {
+    guard !box.isEmpty, box.maxX.isFinite, box.maxY.isFinite else { return false }
+    guard let start = dragStart else { return box.insetBy(dx: -5, dy: -4).contains(end) }
+    let padded = box.insetBy(dx: -12, dy: -9)
+    return padded.contains(start) || padded.contains(end)
+      || padded.contains(CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2))
+  }
   enum Result {
-    case text(String, CGRect?), rangeOnly(CGRect), unavailable, blocked
-    func showIcon(at point: CGPoint, allowCopy: Bool) -> Bool {
+    case text(String, CGRect?), rangeOnly(CGRect?), unavailable, blocked
+    func showIcon(at point: CGPoint, allowCopy: Bool, dragStart: CGPoint? = nil) -> Bool {
       let rect: CGRect?
       switch self {
       case .blocked, .unavailable: return false
@@ -54,14 +62,14 @@ enum SelectionReader {
         guard Store.valid(text) != nil else { return false }
         rect = box
       case .rangeOnly(let box):
-        guard allowCopy else { return false }
+        guard allowCopy, box != nil || dragStart != nil else { return false }
         rect = box
       }
       guard let rect else { return true }
-      return !rect.isEmpty && rect.insetBy(dx: -5, dy: -4).contains(point)
+      return SelectionReader.matches(rect, end: point, dragStart: dragStart)
     }
   }
-  static func read(pid: pid_t, point: CGPoint) -> Result {
+  static func read(pid: pid_t, point: CGPoint, dragStart: CGPoint?, chromium: Bool) -> Result {
     guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return .blocked }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.18)
@@ -76,17 +84,30 @@ enum SelectionReader {
       }
       return (obj as! AXUIElement)
     }
-    var hit: AXUIElement?
-    AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+    if chromium {
+      AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+    func hitAt(_ pt: CGPoint) -> AXUIElement? {
+      var hit: AXUIElement?
+      AXUIElementCopyElementAtPosition(app, Float(pt.x), Float(pt.y), &hit)
+      return hit
+    }
+    let hit = hitAt(point)
+    let first = dragStart.flatMap(hitAt)
+    let focus = element(app, kAXFocusedUIElementAttribute)
     var visited = [AXUIElement]()
-    guard let hit else { return .unavailable }
+    guard hit != nil || first != nil || (dragStart != nil && focus != nil) else {
+      return .unavailable
+    }
+    var fallback: Result = .unavailable
+    var textSurface = false
     let excluded: Set<String> = [
       "AXMenuBar", "AXMenuBarItem", "AXMenuItem", "AXMenu", "AXButton", "AXToolBar", "AXDockItem",
       "AXDesktop",
     ]
-    for root in [hit, element(app, kAXFocusedUIElementAttribute)] {
+    for root in [first, hit, focus] {
       var current = root
-      for _ in 0..<5 {
+      for _ in 0..<9 {
         guard let node = current, !visited.contains(where: { CFEqual($0, node) }) else { break }
         visited.append(node)
         guard get(node, kAXSubroleAttribute) as? String != "AXSecureTextField" else {
@@ -94,6 +115,9 @@ enum SelectionReader {
         }
         let role = get(node, kAXRoleAttribute) as? String ?? ""
         if excluded.contains(role) { return .blocked }
+        if ["AXStaticText", "AXTextField", "AXTextArea", "AXWebArea", "AXLink"].contains(role) {
+          textSurface = true
+        }
         let rawText = get(node, kAXSelectedTextAttribute) as? String
         var text = rawText.flatMap(Store.valid)
         func bounds(_ key: String, _ param: CFTypeRef) -> CGRect? {
@@ -103,11 +127,11 @@ enum SelectionReader {
           guard let raw, CFGetTypeID(raw) == AXValueGetTypeID(),
             AXValueGetValue(raw as! AXValue, .cgRect, &box), box.maxX.isFinite, box.maxY.isFinite
           else { return nil }
-          return box
+          return box.isEmpty ? nil : box
         }
         var box: CGRect?
         var length: Int?
-        var contentKnown = rawText != nil
+        var contentKnown = !(rawText ?? "").isEmpty
         if let value = get(node, kAXSelectedTextRangeAttribute),
           CFGetTypeID(value) == AXValueGetTypeID()
         {
@@ -122,7 +146,7 @@ enum SelectionReader {
                 AXUIElementCopyParameterizedAttributeValue(
                   node, kAXStringForRangeParameterizedAttribute as CFString, rangeValue, &raw)
                 if let string = raw as? String {
-                  contentKnown = true
+                  contentKnown = !string.isEmpty
                   text = Store.valid(string)
                 }
               }
@@ -136,21 +160,50 @@ enum SelectionReader {
             AXUIElementCopyParameterizedAttributeValue(
               node, "AXStringForTextMarkerRange" as CFString, marker, &raw)
             if let string = raw as? String {
-              contentKnown = true
+              contentKnown = !string.isEmpty
               text = Store.valid(string)
             }
           }
         }
-        // A previously focused control may still have a selection somewhere else.
-        // Without geometry only accept text from the element directly under the pointer.
-        if length != 0, let text, box != nil || CFEqual(node, hit) { return .text(text, box) }
-        if !contentKnown, let length, (1...4000).contains(length), let box {
-          return .rangeOnly(box)
+        // Some web views report AXSelectedText on a parent or focused element,
+        // together with an empty AXSelectedTextRange on the leaf.
+        if let box, !matches(box, end: point, dragStart: dragStart) {
+          current = element(node, kAXParentAttribute)
+          continue
+        }
+        if let text {
+          if box != nil && (length != 0 || dragStart != nil) { return .text(text, box) }
+          if dragStart != nil || (length != 0 && hit.map({ CFEqual(node, $0) }) == true) {
+            fallback = .text(text, nil)
+          }
+        } else if !contentKnown, let length, (1...4000).contains(length),
+          box != nil || dragStart != nil
+        {
+          if case .unavailable = fallback { fallback = .rangeOnly(box) }
         }
         current = element(node, kAXParentAttribute)
       }
     }
-    return .unavailable
+    // A browser can support Copy but withhold both the range and selected text.
+    // Only inspect the enabled state; the actual copy still requires a click.
+    if case .unavailable = fallback, dragStart != nil, textSurface,
+      let menuBar = element(app, kAXMenuBarAttribute),
+      let menus = get(menuBar, kAXChildrenAttribute) as? [AXUIElement]
+    {
+      for menu in menus
+      where ["Edit", "编辑", "編輯"].contains(get(menu, kAXTitleAttribute) as? String ?? "") {
+        guard let sub = (get(menu, kAXChildrenAttribute) as? [AXUIElement])?.first,
+          let items = get(sub, kAXChildrenAttribute) as? [AXUIElement]
+        else { continue }
+        for item in items
+        where ["Copy", "复制", "拷贝", "拷貝", "複製"].contains(
+          get(item, kAXTitleAttribute) as? String ?? "")
+        {
+          if get(item, kAXEnabledAttribute) as? Bool == true { return .rangeOnly(nil) }
+        }
+      }
+    }
+    return fallback
   }
 }
 

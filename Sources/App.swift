@@ -23,6 +23,7 @@ class Panel: NSPanel {
   var generation = 0
   var sourcePID: pid_t = 0
   var sourcePoint = CGPoint.zero
+  var sourceDragStart: CGPoint?
   var doubleClick = false
   var holdTask: DispatchWorkItem?
   var didHold = false
@@ -188,7 +189,7 @@ class Panel: NSPanel {
       pos = NSEvent.mouseLocation
     }
     if event.type == .scrollWheel {
-      if !didHold {
+      if !didHold && (event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0) {
         generation += 1
         selected = ""
         bubble.orderOut(nil)
@@ -199,6 +200,10 @@ class Panel: NSPanel {
     }
     if event.type == .leftMouseDragged {
       if let start, !PressLookup.stationary(start, pos) {
+        if didHold {
+          dismissPopup()
+          didHold = false
+        }
         holdTask?.cancel()
         holdTask = nil
       }
@@ -226,8 +231,9 @@ class Panel: NSPanel {
     holdTask?.cancel()
     holdTask = nil
     if didHold {
-      didHold = false
-      return
+      defer { didHold = false }
+      guard let start, !PressLookup.stationary(start, pos) else { return }
+      dismissPopup()
     }
     guard prefs.bool(forKey: "selection"), !state.busy, AXIsProcessTrusted(),
       SelectionReader.gesture(start: start, end: pos, clicks: doubleClick ? 2 : event.clickCount),
@@ -235,6 +241,12 @@ class Panel: NSPanel {
       pid != ProcessInfo.processInfo.processIdentifier,
       let screen = NSScreen.screens.first(where: { $0.visibleFrame.contains(pos) })
     else { return }
+    let top = NSScreen.screens.first?.frame.maxY ?? 0
+    if let start, SelectionReader.gesture(start: start, end: pos, clicks: 1) {
+      sourceDragStart = CGPoint(x: start.x, y: top - start.y)
+    } else {
+      sourceDragStart = nil
+    }
     sourcePID = pid
     sourcePoint = CGPoint(x: pos.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - pos.y)
     let stamp = generation
@@ -256,14 +268,17 @@ class Panel: NSPanel {
   func resolve(stamp: Int, clicked: Bool, retry: Bool = true) {
     let pid = sourcePID
     let point = sourcePoint
+    let dragStart = sourceDragStart
+    let chromium = isChromium(pid)
     selectionQueue.async { [weak self] in
-      let result = SelectionReader.read(pid: pid, point: point)
+      let result = SelectionReader.read(
+        pid: pid, point: point, dragStart: dragStart, chromium: chromium)
       Task { @MainActor [weak self] in
         guard let self, self.generation == stamp, prefs.bool(forKey: "selection") else { return }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, !self.state.busy
         else { return }
         let allowCopy = prefs.object(forKey: "copyFallback") as? Bool ?? true
-        if !result.showIcon(at: point, allowCopy: allowCopy) {
+        if !result.showIcon(at: point, allowCopy: allowCopy, dragStart: dragStart) {
           if !clicked, retry, case .unavailable = result {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
               guard let self, self.generation == stamp else { return }
@@ -348,6 +363,13 @@ extension Delegate {
     popup.orderOut(nil)
     popup.contentView = nil
   }
+  func isChromium(_ pid: pid_t) -> Bool {
+    let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+    return [
+      "com.brave.Browser", "com.google.Chrome", "com.microsoft.edgemac",
+      "company.thebrowser.Browser", "com.openai.codex",
+    ].contains(id)
+  }
   func schedulePress(_ pos: CGPoint) {
     let stamp = generation
     let task = DispatchWorkItem { [weak self] in
@@ -363,11 +385,7 @@ extension Delegate {
       let bounds = CGRect(
         x: screen.frame.minX, y: (NSScreen.screens.first?.frame.maxY ?? 0) - screen.frame.maxY,
         width: screen.frame.width, height: screen.frame.height)
-      let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-      let chromium = [
-        "com.brave.Browser", "com.google.Chrome", "com.microsoft.edgemac",
-        "company.thebrowser.Browser", "com.openai.codex",
-      ].contains(id)
+      let chromium = self.isChromium(pid)
       self.selectionQueue.async { [weak self] in
         let hit = PressLookup.word(pid: pid, point: pt, chromium: chromium)
         Task { @MainActor [weak self] in

@@ -27,7 +27,7 @@ struct Home: View {
   @AppStorage("longPress") var longPress = true
   @Environment(\.colorScheme) var scheme
   @Environment(\.accessibilityReduceTransparency) var opaque
-  private let sources = ["本机", "牛津高阶", "有道词典", "LLM"]
+  @ObservedObject var choices = DictionaryPreferences.shared
   var body: some View {
     VStack(spacing: 0) {
       if s.settings {
@@ -36,7 +36,7 @@ struct Home: View {
       } else {
         ZStack {
           Picker("词典", selection: $s.tab) {
-            ForEach(sources.indices, id: \.self) { i in Text(sources[i]).tag(i) }
+            ForEach(choices.order, id: \.self) { i in Text(DictionaryOrder.titles[i]).tag(i) }
           }.labelsHidden().pickerStyle(.segmented).frame(width: 300).disabled(s.word.isEmpty)
           HStack(spacing: 4) {
             Spacer()
@@ -110,6 +110,8 @@ struct Home: View {
           }
           Divider()
           if s.tab == 0 {
+            LocalBookPicker(store: s).controlSize(.small).frame(maxWidth: 400, alignment: .leading)
+            if !s.localNote.isEmpty { Text(s.localNote).foregroundStyle(.secondary) }
             if !s.definition.isEmpty { definitions }
             if !s.translation.isEmpty { result("Apple 翻译", s.translation) }
             if s.needsPack {
@@ -231,6 +233,7 @@ struct Options: View {
   @StateObject var fields = Fields()
   var body: some View {
     Form {
+      DictionarySection(store: s)
       UpdateSection()
       Section("取词") {
         Toggle("⇧⌘D读取最近 15 秒复制的文字", isOn: $clipboard)
@@ -263,7 +266,7 @@ struct Options: View {
               )
             }
           }
-          Text("触控板按下或鼠标左键按住不动。展开牛津或有道时才联网，LLM 需单独确认。 ").font(.caption).foregroundStyle(.secondary)
+          Text("触控板按下或鼠标左键按住不动。联网查询按上方默认词典设置执行。 ").font(.caption).foregroundStyle(.secondary)
         }
         if selection || longPress {
           Text(
